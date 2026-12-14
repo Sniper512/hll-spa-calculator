@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.2.7] - 2026-12-14
+
+### Changed
+- Updated game version compatibility to Hell Let Loose Update 22.
+- Game version link now points to the Update 22 changelog.
+
 ## [2.2.6] - 2026-11-13
 
 ### Added

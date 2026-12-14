@@ -4,9 +4,9 @@
 
 const HLL_VERSION = {
 
-    appVersion: 'v2.2.6',
+    appVersion: 'v2.2.7',
 
-    gamePatch: 'HLL Update 21',
+    gamePatch: 'HLL Update 22',
 
     statsUpdated: '2026-10-11',
 

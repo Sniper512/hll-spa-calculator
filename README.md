@@ -1,5 +1,5 @@
 # HLL SPA Calculator
-**v2.2.6 - Updated for Hell Let Loose Update 21**
+**v2.2.7 - Updated for Hell Let Loose Update 22**
 
 A Precise web-based targeting calculator for Self-Propelled Artillery (SPA) in Hell Let Loose.
 
@@ -68,6 +68,12 @@ The source code (HTML, CSS, JavaScript) of this project is licensed under the **
 
 Only the last 5 releases are shown here — the full history lives in [CHANGELOG.md](CHANGELOG.md).
 
+### [2.2.7] - 2026-12-14
+
+#### Changed
+- Updated game version compatibility to Hell Let Loose Update 22.
+- Game version link now points to the Update 22 changelog.
+
 ### [2.2.6] - 2026-11-13
 
 #### Added
@@ -102,16 +108,5 @@ Only the last 5 releases are shown here — the full history lives in [CHANGELOG
 #### Added
 - **Max reach readout** next to Target Distance (FULL / LITE / keypad) — shows how far you can shoot from your current terrain; red when the distance is out of reach.
 - Tank Info Range shows flat and max uphill reach, e.g. `~23–719m flat · 904m max uphill`.
-
-### [2.2.2] - 2026-10-13
-
-#### Added
-- Changelog viewer in the footer — tap the version.
-
-#### Changed
-- Distance no longer auto-fills a default; it stays 0 until entered.
-- Flags are high-res on phones, small `_30` on desktop.
-- Field Manual subtitles are smaller on mobile.
-
 
 
