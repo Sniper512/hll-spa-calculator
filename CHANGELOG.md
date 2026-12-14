@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Marked Angle height mode: switch the height field between metres and MIL (M / MIL) and enter the in-game angle to your mark; the shot is solved with the point-of-intersection method from u/Extension_Lake6664's guide.
+- Bias & Attitude panel: a Bias (MIL) added to the final MIL, and an attitude (sideways tilt) correction fitted from traverse + angle offset samples, giving the corrected gun MIL, the turret turn, and the sideways miss without the turn.
+
+### Changed
+- Range data now follows the in-game firing tables inside their range and reaches the guide's measured true max range at 45° (800 MIL): M4A3 / KV-2 903.1m, Brummbär / Panzer III 757.4m, Churchill AVRE 513.8m, Bishop 2930m.
+- Height in metres is also solved by point of intersection, falling back to the previous height model for marks that need a flatter shot than the tables cover.
+- Max target distance raised from 2500m to 3000m.
+
 ## [2.2.7] - 2026-12-14
 
 ### Changed

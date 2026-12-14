@@ -71,7 +71,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="dist/styles.css?v=2.2.7-1">
+    <link rel="stylesheet" href="dist/styles.css?v=2.2.7-2">
     <style>
         @font-face {
             font-family: 'GothamSS';
@@ -556,7 +556,8 @@
                         <div class="lite-field-panel distance-panel">
                             <div class="distance-box">
                                 <div class="lite-field-label distance-label">
-                                    <strong>Height Difference</strong>
+                                    <strong class="height-field-title">Height Difference</strong>
+                                    <button type="button" class="height-unit-toggle" aria-pressed="false">M</button>
                                 </div>
                                 <div class="lite-field-controls distance-controls">
                                     <button class="armored-button w-52 h-52" tabindex="-1" data-field="heightDiff" data-delta="-1" aria-label="Decrease height difference">▼</button>
@@ -582,8 +583,11 @@
                             <div class="flex-shrink-0 mb-5">
                                 <div class="height-diff-label-row">
                                     <span class="terrain-label-spacer" aria-hidden="true"></span>
-                                    <label for="heightDiff">Height Difference</label>
-                                    <button type="button" class="help-i" data-help-field="heightDiff" aria-label="Height difference help" title="Help"><svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="8" cy="4.1" r="1.15"/><rect x="7.15" y="6.4" width="1.7" height="6.2" rx="0.85"/></svg></button>
+                                    <label for="heightDiff" class="height-field-title">Height Difference</label>
+                                    <span class="height-label-side">
+                                        <button type="button" class="help-i" data-help-field="heightDiff" aria-label="Height difference help" title="Help"><svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="8" cy="4.1" r="1.15"/><rect x="7.15" y="6.4" width="1.7" height="6.2" rx="0.85"/></svg></button>
+                                        <button type="button" class="height-unit-toggle" aria-pressed="false">M</button>
+                                    </span>
                                 </div>
                             </div>
                             <div class="flex-center gap-10 mt-auto">
@@ -632,7 +636,7 @@
                     <div class="result-info-row">
                         <button class="reset-result-button" title="Reset all values" aria-label="Reset all values">🔄</button>
                         <div class="result-info-text">
-                            <p><span class="result-line">Terrain Elevation: <span id="redValue" class="text-hud-red">0MIL</span></span> <span class="result-line"><span class="pipe-separator">| </span>Distance: <span id="baseValue" class="text-white">400M</span></span> <span id="targetHeightSection" class="result-line"><span class="pipe-separator">| </span>Height Difference: <span id="heightValue" class="text-gray-300">0M</span></span></p>
+                            <p><span class="result-line">Terrain Elevation: <span id="redValue" class="text-hud-red">0MIL</span></span> <span class="result-line"><span class="pipe-separator">| </span>Distance: <span id="baseValue" class="text-white">400M</span></span> <span id="targetHeightSection" class="result-line"><span class="pipe-separator">| </span><span id="heightValueLabel">Height Difference</span>: <span id="heightValue" class="text-gray-300">0M</span></span> <span id="biasSection" class="result-line hidden"><span class="pipe-separator">| </span>Bias: <span id="biasValue" class="text-white">0MIL</span></span> <span id="attitudeSection" class="result-line hidden"><span class="pipe-separator">| </span>Turret turn: <span id="attitudeValue" class="text-white">0&deg;</span></span></p>
                         </div>
                         <button class="copy-result-button" title="Copy result to clipboard" aria-label="Copy result to clipboard">📋</button>
                     </div>
@@ -660,6 +664,7 @@
                             <span class="mob-active-label" id="mobActiveLabel">Target Distance</span>
                             <span class="mob-active-side">
                                 <span class="max-range-hint mob-max-hint" id="maxRangeHintMobile"></span>
+                                <button type="button" class="height-unit-toggle mob-height-unit hidden" id="mobHeightUnit" aria-pressed="false">M</button>
                                 <button type="button" class="mob-active-help" id="mobActiveHelp" aria-label="Help" title="Help"><svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="8" cy="4.1" r="1.15"/><rect x="7.15" y="6.4" width="1.7" height="6.2" rx="0.85"/></svg></button>
                             </span>
                         </span>
@@ -686,6 +691,34 @@
                         <button type="button" class="keypad-controls-link" id="keypadShortcutsBtn" aria-label="Keyboard controls">Keyboard controls<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"></rect><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"></path></svg></button>
                     </div>
                 </div>
+
+                <details class="spa-adv-panel" id="redditPanel">
+                    <summary class="spa-adv-summary"><span class="spa-adv-title">Bias &amp; Attitude</span><span class="spa-adv-badge" id="advBadge"></span></summary>
+                    <div class="spa-adv-body">
+                        <div class="spa-adv-row">
+                            <label class="spa-adv-label" for="biasInput">Bias</label>
+                            <input type="text" inputmode="decimal" id="biasInput" class="spa-adv-input" value="0" autocomplete="off" aria-label="Bias in MIL">
+                            <span class="spa-adv-unit">MIL</span>
+                            <span class="spa-adv-note">Added to the final MIL, for marks you have learned to over- or undershoot.</span>
+                        </div>
+                        <div class="spa-adv-subhead">Attitude <span class="spa-adv-note">(sideways tilt of the ground)</span></div>
+                        <p class="spa-adv-note">Turn the turret and note the yellow traverse and the red angle offset at 2 or more headings, at least 12&deg; apart. A wider spread is more accurate.</p>
+                        <div class="spa-adv-row">
+                            <input type="text" inputmode="decimal" id="attTraverseInput" class="spa-adv-input" placeholder="Traverse &deg;" autocomplete="off" aria-label="Traverse in degrees">
+                            <input type="text" inputmode="decimal" id="attOffsetInput" class="spa-adv-input" placeholder="Offset MIL" autocomplete="off" aria-label="Angle offset in MIL">
+                            <button type="button" id="attAddButton" class="spa-adv-button">Add sample</button>
+                        </div>
+                        <div id="attSampleList" class="spa-adv-samples"></div>
+                        <svg id="attPlot" class="spa-adv-plot hidden" viewBox="0 0 320 120" role="img" aria-label="Angle offset against traverse: dots are samples, the curve is the fitted ground"></svg>
+                        <p id="attStatus" class="spa-adv-status"></p>
+                        <div class="spa-adv-row">
+                            <label class="spa-adv-label" for="attAimInput">Traverse at mark</label>
+                            <input type="text" inputmode="decimal" id="attAimInput" class="spa-adv-input" placeholder="&deg;" autocomplete="off" aria-label="Traverse readout when the barrel points at the mark">
+                            <button type="button" id="attClearButton" class="spa-adv-button spa-adv-button-ghost">Clear attitude</button>
+                        </div>
+                        <div id="attResult" class="spa-adv-result" aria-live="polite"></div>
+                    </div>
+                </details>
             </div>
 
             <button id="tankInfoIcon" class="select-info-button mode-full-only">
@@ -897,7 +930,7 @@
             }
         }
     </script>
-    <script src="dist/main.js?v=2.2.7-1"></script>
+    <script src="dist/main.js?v=2.2.7-2"></script>
 </body>
 </html>
 

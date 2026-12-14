@@ -190,7 +190,7 @@ const SPA_MIL_DEG = 0.05625;
 // forward: mil -> metres
 // rows + tail law past the last row
 //   I(t) = 5*cos(t) + C*sin(2t),  C = (maxM - 5*cos(cap)) / (1.005 * sin(2*cap))
-function spaForwardMeters(key, mil) {
+function spaMeasuredForwardMeters(key, mil) {
     const d = SPA_SOLVE[key];
     if (!d) return NaN;
     const rows = d.rows;
@@ -210,6 +210,83 @@ function spaForwardMeters(key, mil) {
     const C = (d.tail.maxM - 5 * Math.cos(thCap)) / (1.005 * Math.sin(2 * thCap));
     const I = (t) => 5 * Math.cos(t) + C * Math.sin(2 * t);
     return last[1] + I(th) - I(thTop);
+}
+
+const SPA_POST_MAX_MIL = 800;
+
+const SPA_POST_MAX_M = {
+    'US (Sherman M4A3 105)': 903.1,
+    'Soviet Union (KV-2)': 903.1,
+    'DAK (Panzer III Ausf.N)': 757.4,
+    'British (Churchill AVRE)': 513.8,
+    'British (Bishop SP)': 2930
+};
+SPA_POST_MAX_M[sturmpanzerKey] = 757.4;
+
+const spaGameRowsCache = {};
+
+function spaGameTableRows(key) {
+    if (spaGameRowsCache[key]) return spaGameRowsCache[key];
+    const t = tables[key];
+    if (!t) return null;
+    const rows = Object.keys(t)
+        .filter((k) => k !== 'minMil' && k !== 'maxMil')
+        .map(Number)
+        .sort((a, b) => a - b)
+        .map((m) => [t[m], m]);
+    spaGameRowsCache[key] = rows;
+    return rows;
+}
+
+function spaForwardMeters(key, mil) {
+    const rows = spaGameTableRows(key);
+    const maxM = SPA_POST_MAX_M[key];
+    if (!rows || rows.length < 2 || !Number.isFinite(maxM) || !SPA_SOLVE[key]) return spaMeasuredForwardMeters(key, mil);
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (mil < first[0]) {
+        const lowMil = SPA_SOLVE[key].turretMil[0];
+        const m0 = spaMeasuredForwardMeters(key, lowMil);
+        const m1 = spaMeasuredForwardMeters(key, first[0]);
+        const m = spaMeasuredForwardMeters(key, mil);
+        return m0 + (first[1] - m0) * (m - m0) / (m1 - m0);
+    }
+    if (mil <= last[0]) {
+        for (let i = 0; i < rows.length - 1; i++) {
+            const a = rows[i], b = rows[i + 1];
+            if (mil <= b[0]) return a[1] + (mil - a[0]) / (b[0] - a[0]) * (b[1] - a[1]);
+        }
+    }
+    const m1 = spaMeasuredForwardMeters(key, last[0]);
+    const m2 = spaMeasuredForwardMeters(key, SPA_POST_MAX_MIL);
+    const m = spaMeasuredForwardMeters(key, mil);
+    return last[1] + (maxM - last[1]) * (m - m1) / (m2 - m1);
+}
+
+function spaPostIntersectionMil(key, x, y) {
+    const rows = spaGameTableRows(key);
+    if (!rows || !(x > 0) || !Number.isFinite(y)) return { status: 'invalid' };
+    const tanMark = y / x;
+    const G = (mil) => Math.tan(mil * Math.PI / 3200) * (1 - x / spaForwardMeters(key, mil)) - tanMark;
+    const startMil = rows[0][0];
+    if (G(startMil) > 0) return { status: 'below' };
+    const step = 0.05;
+    let prev = startMil;
+    for (let i = 1; ; i++) {
+        const mil = startMil + i * step;
+        if (mil > SPA_POST_MAX_MIL) break;
+        if (G(mil) > 0) {
+            let lo = prev, hi = mil;
+            for (let k = 0; k < 50; k++) {
+                const mid = (lo + hi) * 0.5;
+                if (G(mid) > 0) hi = mid; else lo = mid;
+            }
+            const fire = (lo + hi) * 0.5;
+            return { status: 'ok', mil: fire, R: spaForwardMeters(key, fire) };
+        }
+        prev = mil;
+    }
+    return { status: 'unreachable' };
 }
 
 // height correction: heightM = target height above gun (m)
@@ -254,9 +331,586 @@ function spaInverseMils(key, meters, heightM) {
     return (lo + hi) * 0.5;
 }
 
+const SPA_RAD_PER_MIL = Math.PI / 3200;
+const SPA_ATT_MIN_SPREAD_DEG = 12;
+
+function spaWrapDeg(deg) {
+    let d = ((deg + 180) % 360 + 360) % 360 - 180;
+    if (d === -180) d = 180;
+    return d;
+}
+
+function spaHeadingDeg(v) {
+    const h = Math.atan2(v[0], v[1]) * 180 / Math.PI;
+    return (h % 360 + 360) % 360;
+}
+
+function spaElevMil(v) {
+    return Math.asin(Math.max(-1, Math.min(1, v[2]))) / SPA_RAD_PER_MIL;
+}
+
+function spaNormalize(v) {
+    const len = Math.hypot(v[0], v[1], v[2]);
+    return [v[0] / len, v[1] / len, v[2] / len];
+}
+
+function spaDot(a, b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function spaCross(a, b) {
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function spaAttitudeToleranceMil(tiltMil) {
+    return 2 + 0.0105 * tiltMil;
+}
+
+function spaAttitudeSpreadDeg(samples) {
+    let best = 0;
+    for (let i = 0; i < samples.length; i++) {
+        for (let j = i + 1; j < samples.length; j++) {
+            best = Math.max(best, Math.abs(spaWrapDeg(samples[i].traverse - samples[j].traverse)));
+        }
+    }
+    return best;
+}
+
+function spaAttitudeFit(samples) {
+    const list = Array.isArray(samples) ? samples.filter((s) => Number.isFinite(s.traverse) && Number.isFinite(s.offset)) : [];
+    const result = { n: list.length, spreadDeg: spaAttitudeSpreadDeg(list), valid: false, usable: true };
+    if (list.length < 2) return result;
+    let ss = 0, sc = 0, cc = 0, st = 0, ct = 0;
+    list.forEach((s) => {
+        const T = s.traverse * Math.PI / 180;
+        const sn = Math.sin(T), cs = Math.cos(T), tn = Math.tan(s.offset * SPA_RAD_PER_MIL);
+        ss += sn * sn; sc += sn * cs; cc += cs * cs; st += sn * tn; ct += cs * tn;
+    });
+    const det = ss * cc - sc * sc;
+    if (!(Math.abs(det) > 1e-9) || result.spreadDeg < SPA_ATT_MIN_SPREAD_DEG) return result;
+    const gs = (st * cc - ct * sc) / det;
+    const gc = (ct * ss - st * sc) / det;
+    const tiltMil = Math.atan(Math.hypot(gs, gc)) / SPA_RAD_PER_MIL;
+    const uphillDeg = (Math.atan2(gs, gc) * 180 / Math.PI + 360) % 360;
+    const predictMil = (traverse) => {
+        const T = traverse * Math.PI / 180;
+        return Math.atan(gs * Math.sin(T) + gc * Math.cos(T)) / SPA_RAD_PER_MIL;
+    };
+    let maxResidualMil = 0;
+    list.forEach((s) => { maxResidualMil = Math.max(maxResidualMil, Math.abs(s.offset - predictMil(s.traverse))); });
+    const toleranceMil = spaAttitudeToleranceMil(tiltMil);
+    Object.assign(result, { valid: true, gs, gc, tiltMil, uphillDeg, predictMil, maxResidualMil, toleranceMil });
+    result.usable = !(list.length >= 3 && maxResidualMil > toleranceMil);
+    return result;
+}
+
+function spaAttitudeNormal(fit) {
+    return spaNormalize([-fit.gs, -fit.gc, 1]);
+}
+
+function spaAttitudeTurretAxis(fit, psiDeg) {
+    const p = psiDeg * Math.PI / 180;
+    const s = Math.sin(p), c = Math.cos(p);
+    return spaNormalize([s, c, fit.gs * s + fit.gc * c]);
+}
+
+function spaAttitudeBarrel(fit, psiDeg, gunMil) {
+    const n = spaAttitudeNormal(fit);
+    const d = spaAttitudeTurretAxis(fit, psiDeg);
+    const e = gunMil * SPA_RAD_PER_MIL;
+    const ce = Math.cos(e), se = Math.sin(e);
+    return [ce * d[0] + se * n[0], ce * d[1] + se * n[1], ce * d[2] + se * n[2]];
+}
+
+function spaAttitudeAimFor(fit, headingDeg, elevMil) {
+    const n = spaAttitudeNormal(fit);
+    const H = headingDeg * Math.PI / 180;
+    const th = elevMil * SPA_RAD_PER_MIL;
+    const v = [Math.cos(th) * Math.sin(H), Math.cos(th) * Math.cos(H), Math.sin(th)];
+    const vn = spaDot(v, n);
+    const w = [v[0] - vn * n[0], v[1] - vn * n[1], v[2] - vn * n[2]];
+    return {
+        psiDeg: (Math.atan2(w[0], w[1]) * 180 / Math.PI + 360) % 360,
+        gunMil: Math.asin(Math.max(-1, Math.min(1, vn))) / SPA_RAD_PER_MIL
+    };
+}
+
+function spaAttitudeTurretForReadout(fit, readoutDeg, gunMil) {
+    const f = (psi) => spaWrapDeg(spaHeadingDeg(spaAttitudeBarrel(fit, psi, gunMil)) - readoutDeg);
+    let lo = readoutDeg - 90, hi = readoutDeg + 90;
+    if (f(lo) > 0 || f(hi) < 0) return NaN;
+    for (let i = 0; i < 60; i++) {
+        const mid = (lo + hi) * 0.5;
+        if (f(mid) < 0) lo = mid; else hi = mid;
+    }
+    return (((lo + hi) * 0.5) % 360 + 360) % 360;
+}
+
+function spaAttitudeTurnDeg(fit, psiFromDeg, psiToDeg) {
+    const n = spaAttitudeNormal(fit);
+    const d0 = spaAttitudeTurretAxis(fit, psiFromDeg);
+    const d1 = spaAttitudeTurretAxis(fit, psiToDeg);
+    return Math.atan2(spaDot(n, spaCross(d1, d0)), spaDot(d0, d1)) * 180 / Math.PI;
+}
+
 // ============================================
 // END SPA SOLVE ENGINE
 // ============================================
+
+const SPA_REDDIT_STORAGE_KEY = 'hllSpaReddit';
+
+const spaReddit = { heightUnit: 'M', bias: 0, samples: [], aimTraverse: null, message: '' };
+
+(function loadSpaReddit() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(SPA_REDDIT_STORAGE_KEY) || 'null');
+        if (!saved) return;
+        if (saved.heightUnit === 'MIL') spaReddit.heightUnit = 'MIL';
+        if (Number.isFinite(saved.bias)) spaReddit.bias = saved.bias;
+        if (Array.isArray(saved.samples)) {
+            spaReddit.samples = saved.samples
+                .filter((s) => s && Number.isFinite(s.traverse) && Number.isFinite(s.offset))
+                .map((s) => ({ traverse: s.traverse, offset: s.offset }));
+        }
+        if (Number.isFinite(saved.aimTraverse)) spaReddit.aimTraverse = saved.aimTraverse;
+    } catch (e) {
+    }
+})();
+
+function saveSpaReddit() {
+    try {
+        localStorage.setItem(SPA_REDDIT_STORAGE_KEY, JSON.stringify({
+            heightUnit: spaReddit.heightUnit,
+            bias: spaReddit.bias,
+            samples: spaReddit.samples,
+            aimTraverse: spaReddit.aimTraverse
+        }));
+    } catch (e) {
+    }
+}
+
+function spaHeightIsAngle() {
+    return spaReddit.heightUnit === 'MIL';
+}
+
+function spaHeightSuffix() {
+    return spaHeightIsAngle() ? 'MIL' : 'M';
+}
+
+function spaHeightLimits() {
+    return spaHeightIsAngle() ? [-800, 800] : [-1000, 1000];
+}
+
+function spaHeightLabel() {
+    return spaHeightIsAngle() ? 'Marked Angle' : 'Height Difference';
+}
+
+function spaHeightShortLabel() {
+    return spaHeightIsAngle() ? 'Marked Angle' : 'Height Diff';
+}
+
+function spaWorldFireMil(key, table, x, y) {
+    const flat = interpolate(table, x);
+    if (!y) return { mil: flat, method: 'flat' };
+    const post = (key && SPA_SOLVE[key]) ? spaPostIntersectionMil(key, x, y) : { status: 'invalid' };
+    if (post.status === 'ok') return { mil: post.mil, method: 'intersection', R: post.R };
+    let corr = computeHeightDiffMils(flat, x, y, table);
+    if (!Number.isFinite(corr)) corr = computeBallisticHeightDiffMils(flat, x, y);
+    return { mil: flat + corr, method: post.status === 'unreachable' ? 'unreachable' : 'fallback' };
+}
+
+function spaComputeSolution(key, table, distance, heightEnabled, heightValue, redNumber) {
+    const useAngle = heightEnabled && spaHeightIsAngle();
+    const fit = spaAttitudeFit(spaReddit.samples);
+    const attitudeReady = !!(fit.valid && fit.usable);
+    const aim = spaReddit.aimTraverse;
+    let useAttitude = attitudeReady && Number.isFinite(aim);
+    let x = distance, y = 0, psi0 = NaN, gun0 = NaN;
+    if (useAttitude) {
+        if (useAngle) {
+            gun0 = heightValue;
+            psi0 = spaAttitudeTurretForReadout(fit, aim, gun0);
+            if (Number.isFinite(psi0)) {
+                const th = spaElevMil(spaAttitudeBarrel(fit, psi0, gun0)) * SPA_RAD_PER_MIL;
+                x = distance * Math.cos(th);
+                y = distance * Math.sin(th);
+            }
+        } else {
+            y = heightEnabled ? heightValue : 0;
+            const aimed = spaAttitudeAimFor(fit, aim, Math.atan2(y, x) / SPA_RAD_PER_MIL);
+            psi0 = aimed.psiDeg;
+            gun0 = aimed.gunMil;
+        }
+        if (!Number.isFinite(psi0)) {
+            useAttitude = false;
+            x = distance;
+            y = 0;
+        }
+    }
+    if (!useAttitude) {
+        if (useAngle) {
+            const th = (heightValue + redNumber) * SPA_RAD_PER_MIL;
+            x = distance * Math.cos(th);
+            y = distance * Math.sin(th);
+        } else if (heightEnabled) {
+            y = heightValue;
+        }
+    }
+    const fire = spaWorldFireMil(key, table, x, y);
+    const out = {
+        method: fire.method,
+        flatRangeM: fire.R,
+        fireMil: fire.mil,
+        x,
+        y,
+        fit,
+        attitudeReady,
+        useAttitude,
+        aimMissing: attitudeReady && !Number.isFinite(aim),
+        attitude: null,
+        finalMil: fire.mil - redNumber
+    };
+    if (useAttitude) {
+        const sol = spaAttitudeAimFor(fit, aim, fire.mil);
+        const noTurnHeading = spaHeadingDeg(spaAttitudeBarrel(fit, psi0, sol.gunMil));
+        out.finalMil = sol.gunMil;
+        out.attitude = {
+            turnDeg: spaAttitudeTurnDeg(fit, psi0, sol.psiDeg),
+            readoutAfterTurnDeg: spaHeadingDeg(spaAttitudeBarrel(fit, sol.psiDeg, gun0)),
+            targetHeadingDeg: aim,
+            missM: Math.abs(x) * Math.sin(Math.abs(spaWrapDeg(noTurnHeading - aim)) * Math.PI / 180)
+        };
+    }
+    return out;
+}
+
+function spaReachAlongAngleMeters(key, worldMaxMil, markMil) {
+    const rows = spaGameTableRows(key);
+    if (!rows || !Number.isFinite(worldMaxMil) || !Number.isFinite(markMil)) return null;
+    const tanMark = Math.tan(markMil * SPA_RAD_PER_MIL);
+    const cosMark = Math.cos(markMil * SPA_RAD_PER_MIL);
+    let best = 0;
+    for (let mil = rows[0][0]; mil <= worldMaxMil + 1e-9; mil += 1) {
+        const tanFire = Math.tan(mil * SPA_RAD_PER_MIL);
+        if (!(tanFire > tanMark)) continue;
+        const x = spaForwardMeters(key, mil) * (1 - tanMark / tanFire);
+        best = Math.max(best, x / cosMark);
+    }
+    return best > 0 ? best : null;
+}
+
+function spaReachAtHeightMeters(key, worldMaxMil, heightM) {
+    const rows = spaGameTableRows(key);
+    if (!rows || !Number.isFinite(worldMaxMil) || !Number.isFinite(heightM)) return null;
+    let best = 0;
+    for (let mil = rows[0][0]; mil <= worldMaxMil + 1e-9; mil += 1) {
+        const R = spaForwardMeters(key, mil);
+        const t = Math.tan(mil * SPA_RAD_PER_MIL);
+        if (!(t > 0) || !(R > 0)) continue;
+        const disc = 1 - 4 * heightM / (R * t);
+        if (disc < 0) continue;
+        best = Math.max(best, R / 2 * (1 + Math.sqrt(disc)));
+    }
+    return best > 0 ? best : null;
+}
+
+function spaFormatSigned(value, digits) {
+    const fixed = Math.abs(value).toFixed(digits);
+    if (Number(fixed) === 0) return (0).toFixed(digits);
+    return (value < 0 ? '-' : '+') + fixed;
+}
+
+function spaFormatDeg(value) {
+    return ((value % 360 + 360) % 360).toFixed(1) + '°';
+}
+
+function spaParseNumber(raw) {
+    const v = parseFloat(String(raw == null ? '' : raw).replace(/[^0-9.+\-]/g, ''));
+    return Number.isFinite(v) ? v : NaN;
+}
+
+function spaSetText(id, text) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+}
+
+function spaRenderAttitudePlot(fit) {
+    const svg = document.getElementById('attPlot');
+    if (!svg) return;
+    const samples = spaReddit.samples;
+    if (samples.length === 0) {
+        svg.classList.add('hidden');
+        svg.innerHTML = '';
+        return;
+    }
+    svg.classList.remove('hidden');
+    const W = 320, H = 120, pad = 18;
+    const values = samples.map((s) => s.offset);
+    if (fit.valid) values.push(fit.tiltMil, -fit.tiltMil);
+    const span = Math.max(10, ...values.map((v) => Math.abs(v))) * 1.15;
+    const px = (t) => pad + (((t % 360) + 360) % 360) / 360 * (W - 2 * pad);
+    const py = (o) => H / 2 - o / span * (H / 2 - pad / 2);
+    const parts = [];
+    parts.push('<line x1="' + pad + '" y1="' + py(0) + '" x2="' + (W - pad) + '" y2="' + py(0) + '" class="att-axis"/>');
+    [0, 90, 180, 270, 360].forEach((t) => {
+        parts.push('<text x="' + px(t === 360 ? 359.999 : t) + '" y="' + (H - 2) + '" class="att-tick">' + t + '°</text>');
+    });
+    if (fit.valid) {
+        let d = '';
+        for (let t = 0; t <= 360; t += 3) d += (t === 0 ? 'M' : 'L') + px(t === 360 ? 359.999 : t).toFixed(1) + ' ' + py(fit.predictMil(t)).toFixed(1) + ' ';
+        parts.push('<path d="' + d + '" class="att-curve"/>');
+    }
+    if (Number.isFinite(spaReddit.aimTraverse)) {
+        const ax = px(spaReddit.aimTraverse);
+        parts.push('<line x1="' + ax + '" y1="' + (pad / 2) + '" x2="' + ax + '" y2="' + (H - pad) + '" class="att-aim"/>');
+    }
+    samples.forEach((s) => {
+        parts.push('<circle cx="' + px(s.traverse).toFixed(1) + '" cy="' + py(s.offset).toFixed(1) + '" r="3.2" class="att-dot"/>');
+    });
+    svg.innerHTML = parts.join('');
+}
+
+function spaRenderAttitudePanel() {
+    const fit = spaAttitudeFit(spaReddit.samples);
+    const list = document.getElementById('attSampleList');
+    if (list) {
+        list.innerHTML = '';
+        spaReddit.samples.forEach((s, i) => {
+            const chip = document.createElement('span');
+            chip.className = 'spa-adv-chip';
+            const label = document.createElement('span');
+            label.textContent = spaFormatDeg(s.traverse).replace('.0°', '°') + ' · ' + spaFormatSigned(s.offset, 0) + 'MIL';
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'spa-adv-chip-remove';
+            remove.setAttribute('aria-label', 'Remove sample');
+            remove.textContent = '×';
+            remove.addEventListener('click', () => {
+                spaReddit.samples.splice(i, 1);
+                spaReddit.message = '';
+                spaOnRedditChange();
+            });
+            chip.appendChild(label);
+            chip.appendChild(remove);
+            list.appendChild(chip);
+        });
+    }
+    spaRenderAttitudePlot(fit);
+    let status = '';
+    let statusClass = '';
+    if (spaReddit.samples.length === 0) {
+        status = 'No samples yet.';
+    } else if (!fit.valid) {
+        status = fit.n < 2
+            ? 'Add at least one more sample at a different heading.'
+            : 'Turn the turret further: samples need to be at least ' + SPA_ATT_MIN_SPREAD_DEG + '° apart (now ' + fit.spreadDeg.toFixed(0) + '°).';
+    } else if (!fit.usable) {
+        status = 'Attitude unusable: the samples do not fit one tilted plane (worst ' + fit.maxResidualMil.toFixed(1) + ' MIL off, limit ' + fit.toleranceMil.toFixed(1) + '). The tank may have moved: clear attitude and sample again.';
+        statusClass = 'is-bad';
+    } else {
+        status = 'Tilt ' + fit.tiltMil.toFixed(0) + ' MIL (' + (fit.tiltMil * 360 / 6400).toFixed(1) + '°), uphill at ' + spaFormatDeg(fit.uphillDeg) + ', ' + fit.n + ' samples, worst fit ' + fit.maxResidualMil.toFixed(1) + ' MIL.';
+        statusClass = 'is-good';
+    }
+    const statusEl = document.getElementById('attStatus');
+    if (statusEl) {
+        statusEl.textContent = spaReddit.message ? spaReddit.message + ' ' + status : status;
+        statusEl.className = 'spa-adv-status ' + (spaReddit.message ? 'is-bad' : statusClass);
+    }
+    const badgeParts = [];
+    if (spaReddit.bias) badgeParts.push('BIAS ' + spaFormatSigned(spaReddit.bias, 1).replace('.0', ''));
+    if (fit.valid && fit.usable) badgeParts.push('ATT ' + fit.tiltMil.toFixed(0) + ' MIL');
+    spaSetText('advBadge', badgeParts.join(' · '));
+}
+
+function spaRenderSolution(solution, final) {
+    const box = document.getElementById('attResult');
+    const lines = [];
+    if (solution) {
+        if (solution.method === 'intersection') {
+            lines.push('Height: point of intersection, equivalent flat range ' + solution.flatRangeM.toFixed(1) + ' m.');
+        } else if (solution.method === 'fallback') {
+            lines.push('Height: this mark needs a flatter shot than the point-of-intersection tables cover, so the older height model was used.');
+        } else if (solution.method === 'unreachable') {
+            lines.push('Height: the shell cannot reach this mark.');
+        }
+        if (solution.useAttitude && solution.attitude) {
+            const a = solution.attitude;
+            lines.push('Final Mil: ' + (solution.finalMil + spaReddit.bias).toFixed(2));
+            lines.push('Turn the turret ' + spaFormatSigned(a.turnDeg, 1) + '° to traverse ' + spaFormatDeg(a.readoutAfterTurnDeg) + ', then set the gun (the readout goes to ' + spaFormatDeg(a.targetHeadingDeg) + ' as the gun is raised).');
+            lines.push('Without the turn the shell would land about ' + Math.round(a.missM) + ' m to the side.');
+            lines.push('Attitude: tilt ' + solution.fit.tiltMil.toFixed(0) + ' MIL, ' + solution.fit.n + ' samples. The terrain elevation box is ignored while an attitude is in use.');
+        } else if (solution.aimMissing) {
+            lines.push('Attitude is ready but no traverse at the mark is typed in, so the old method (terrain elevation) was used.');
+        }
+        if (spaReddit.bias) lines.push('Bias ' + spaFormatSigned(spaReddit.bias, 1) + ' MIL is included.');
+    }
+    if (box) {
+        box.innerHTML = '';
+        lines.forEach((text) => {
+            const p = document.createElement('p');
+            p.textContent = text;
+            box.appendChild(p);
+        });
+    }
+    const biasSection = document.getElementById('biasSection');
+    if (biasSection) {
+        biasSection.classList.toggle('hidden', !spaReddit.bias);
+        spaSetText('biasValue', spaFormatSigned(spaReddit.bias, 0) + 'MIL');
+    }
+    const attSection = document.getElementById('attitudeSection');
+    if (attSection) {
+        const show = !!(solution && solution.useAttitude && solution.attitude);
+        attSection.classList.toggle('hidden', !show);
+        if (show) spaSetText('attitudeValue', spaFormatSigned(solution.attitude.turnDeg, 1) + '°');
+    }
+}
+
+function spaOnRedditChange() {
+    saveSpaReddit();
+    spaRenderAttitudePanel();
+    if (typeof updateMaxRangeHints === 'function') updateMaxRangeHints();
+    const distanceEl = document.getElementById('distance');
+    const distance = distanceEl ? parseFloat(distanceEl.value) : NaN;
+    if (distance && !isNaN(distance) && isAutoCalcEnabled()) {
+        calculate();
+    } else {
+        spaRenderSolution(null);
+        if (typeof rollElevationToNumber === 'function') rollElevationToNumber(0);
+    }
+}
+
+function spaApplyHeightUnitLabels() {
+    document.querySelectorAll('.height-field-title').forEach((el) => { el.textContent = spaHeightLabel(); });
+    document.querySelectorAll('.height-unit-toggle').forEach((btn) => {
+        btn.textContent = spaHeightSuffix();
+        btn.setAttribute('aria-pressed', spaHeightIsAngle() ? 'true' : 'false');
+        btn.title = spaHeightIsAngle()
+            ? 'Height is the marked angle (MIL). Click to enter metres instead.'
+            : 'Height is in metres. Click to enter the marked angle (MIL) instead.';
+    });
+    spaSetText('heightValueLabel', spaHeightLabel());
+    const tabLabel = document.querySelector('#mobTabHeight .mob-tab-label');
+    if (tabLabel) tabLabel.textContent = spaHeightShortLabel();
+    const activeLabel = document.getElementById('mobActiveLabel');
+    if (activeLabel && (activeLabel.textContent === 'Height Difference' || activeLabel.textContent === 'Marked Angle')) {
+        activeLabel.textContent = spaHeightLabel();
+    }
+    document.querySelectorAll('input#heightDiff, input#heightDiffLite').forEach((input) => {
+        input.setAttribute('aria-label', spaHeightIsAngle() ? 'Marked angle in MIL' : 'Height difference in meters');
+    });
+}
+
+function spaSetHeightUnit(unit) {
+    const next = unit === 'MIL' ? 'MIL' : 'M';
+    if (next === spaReddit.heightUnit) return;
+    spaReddit.heightUnit = next;
+    saveSpaReddit();
+    spaApplyHeightUnitLabels();
+    setAllValues(document.querySelectorAll('input#heightDiff, input#heightDiffLite'), '0');
+    const mobTabValue = document.querySelector('.mob-tab-value[data-value-for="heightDiff"]');
+    if (mobTabValue) mobTabValue.textContent = formatHeightDiffHudValue(0);
+    const mobActive = document.getElementById('mobActiveInput');
+    const mobLabel = document.getElementById('mobActiveLabel');
+    if (mobActive && mobLabel && mobLabel.textContent === spaHeightLabel()) mobActive.value = formatHeightDiffHudValue(0);
+    if (typeof saveState === 'function') saveState();
+    spaOnRedditChange();
+}
+
+function spaInitRedditPanel() {
+    spaApplyHeightUnitLabels();
+    document.querySelectorAll('.height-unit-toggle').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            spaSetHeightUnit(spaHeightIsAngle() ? 'M' : 'MIL');
+        });
+    });
+    const biasInput = document.getElementById('biasInput');
+    if (biasInput) {
+        biasInput.value = spaReddit.bias ? spaFormatSigned(spaReddit.bias, 1).replace('.0', '') : '0';
+        const commitBias = () => {
+            const v = spaParseNumber(biasInput.value);
+            const next = Number.isFinite(v) ? Math.max(-200, Math.min(200, v)) : 0;
+            biasInput.value = next ? spaFormatSigned(next, 1).replace('.0', '') : '0';
+            if (next === spaReddit.bias) return;
+            spaReddit.bias = next;
+            spaOnRedditChange();
+        };
+        biasInput.addEventListener('change', commitBias);
+        biasInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commitBias(); } });
+    }
+    const traverseInput = document.getElementById('attTraverseInput');
+    const offsetInput = document.getElementById('attOffsetInput');
+    const addSample = () => {
+        const traverse = spaParseNumber(traverseInput ? traverseInput.value : '');
+        const offset = spaParseNumber(offsetInput ? offsetInput.value : '');
+        if (!Number.isFinite(traverse) || traverse < 0 || traverse > 360 || !Number.isFinite(offset) || Math.abs(offset) > 800) {
+            spaReddit.message = 'Enter a traverse from 0 to 360° and an angle offset in MIL.';
+            spaRenderAttitudePanel();
+            return;
+        }
+        const sample = { traverse: traverse % 360, offset };
+        const fit = spaAttitudeFit(spaReddit.samples);
+        if (fit.valid && fit.usable) {
+            const off = Math.abs(offset - fit.predictMil(sample.traverse));
+            if (off > fit.toleranceMil) {
+                spaReddit.message = 'Sample rejected: it is ' + off.toFixed(1) + ' MIL off the fitted slope (limit ' + fit.toleranceMil.toFixed(1) + '). The tank may have moved: clear attitude and sample again.';
+                spaRenderAttitudePanel();
+                return;
+            }
+        }
+        spaReddit.samples.push(sample);
+        spaReddit.message = '';
+        if (traverseInput) traverseInput.value = '';
+        if (offsetInput) offsetInput.value = '';
+        if (traverseInput) traverseInput.focus();
+        spaOnRedditChange();
+    };
+    const addButton = document.getElementById('attAddButton');
+    if (addButton) addButton.addEventListener('click', addSample);
+    [traverseInput, offsetInput].forEach((input) => {
+        if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addSample(); } });
+    });
+    const aimInput = document.getElementById('attAimInput');
+    if (aimInput) {
+        aimInput.value = Number.isFinite(spaReddit.aimTraverse) ? String(spaReddit.aimTraverse) : '';
+        const commitAim = () => {
+            const v = spaParseNumber(aimInput.value);
+            const next = (Number.isFinite(v) && v >= 0 && v <= 360) ? v % 360 : null;
+            aimInput.value = Number.isFinite(next) ? String(next) : '';
+            if (next === spaReddit.aimTraverse) return;
+            spaReddit.aimTraverse = next;
+            spaOnRedditChange();
+        };
+        aimInput.addEventListener('change', commitAim);
+        aimInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commitAim(); } });
+    }
+    const clearButton = document.getElementById('attClearButton');
+    if (clearButton) {
+        clearButton.addEventListener('click', () => {
+            spaReddit.samples = [];
+            spaReddit.aimTraverse = null;
+            spaReddit.message = '';
+            if (aimInput) aimInput.value = '';
+            spaOnRedditChange();
+        });
+    }
+    spaRenderAttitudePanel();
+}
+
+function spaResetReddit() {
+    spaReddit.bias = 0;
+    spaReddit.samples = [];
+    spaReddit.aimTraverse = null;
+    spaReddit.message = '';
+    const biasInput = document.getElementById('biasInput');
+    if (biasInput) biasInput.value = '0';
+    const aimInput = document.getElementById('attAimInput');
+    if (aimInput) aimInput.value = '';
+    saveSpaReddit();
+    spaRenderAttitudePanel();
+    spaRenderSolution(null);
+}
 
 // ============================================
 // TANK DATA ARRAY
@@ -2240,17 +2894,19 @@ function maxRangeMetersAtTerrain(faction, redNumber, heightDiffEnabled, heightDi
 
     if (!key || !SPA_SOLVE[key]) return null;
 
-    const worldMaxMil = SPA_SOLVE[key].turretMil[1] + (Number.isFinite(redNumber) ? redNumber : 0);
+    const red = Number.isFinite(redNumber) ? redNumber : 0;
 
-    let meters = spaForwardMeters(key, worldMaxMil);
+    const worldMaxMil = SPA_SOLVE[key].turretMil[1] + red;
 
-    if (Number.isFinite(meters) && heightDiffEnabled && Number.isFinite(heightDiff) && heightDiff !== 0) {
+    if (heightDiffEnabled && Number.isFinite(heightDiff) && heightDiff !== 0 && spaGameTableRows(key)) {
 
-        const dh = spaHeightDeltaMeters(key, worldMaxMil, heightDiff);
-
-        if (Number.isFinite(dh)) meters += dh;
+        return spaHeightIsAngle()
+            ? spaReachAlongAngleMeters(key, worldMaxMil, heightDiff + red)
+            : spaReachAtHeightMeters(key, worldMaxMil, heightDiff);
 
     }
+
+    const meters = spaForwardMeters(key, Math.min(worldMaxMil, SPA_POST_MAX_MIL));
 
     return Number.isFinite(meters) ? meters : null;
 
@@ -2335,9 +2991,9 @@ function formatHeightDiffHudValue(value) {
 
     const num = (typeof value === 'number') ? value : parseHeightDiff(value);
 
-    if (isNaN(num) || num === 0) return '0M';
+    if (isNaN(num) || num === 0) return '0' + spaHeightSuffix();
 
-    return formatSignedValue(num) + 'M';
+    return formatSignedValue(num) + spaHeightSuffix();
 
 }
 
@@ -2493,7 +3149,7 @@ function adjustValue(fieldId, delta) {
 
     if (fieldId === 'distance') {
 
-        newValue = Math.max(0, Math.min(2500, newValue));
+        newValue = Math.max(0, Math.min(3000, newValue));
 
     } else if (fieldId === 'redNumber') {
 
@@ -2502,7 +3158,7 @@ function adjustValue(fieldId, delta) {
     } else if (fieldId === 'heightDiff') {
 
 
-        newValue = Math.max(-1000, Math.min(1000, newValue));
+        newValue = Math.max(spaHeightLimits()[0], Math.min(spaHeightLimits()[1], newValue));
 
     }
 
@@ -3878,6 +4534,8 @@ function calculate() {
 
     try {
 
+        spaRenderSolution(null);
+
         updateMaxRangeHints();
 
         const faction = document.getElementById('faction').value;
@@ -4087,21 +4745,9 @@ function calculate() {
     }
 
 
-    const usePhysicsHeightCorrection = true; // measured solve covers the full span (low band + tail)
+    const solution = spaComputeSolution(solveKeyForRange, table, distance, heightDiffEnabled, heightDiff, redNumber);
 
-    let heightDiffMils = usePhysicsHeightCorrection
-
-        ? computeHeightDiffMils(base, distance, heightDiff, table)
-
-        : (heightDiff / distance) * MILS_PER_RAD_APPROX;
-
-    if (!Number.isFinite(heightDiffMils)) {
-
-        heightDiffMils = computeBallisticHeightDiffMils(base, distance, heightDiff);
-
-    }
-
-    const final = Math.round(base + heightDiffMils - redNumber);
+    const final = Math.round(solution.finalMil + spaReddit.bias);
 
 
     const minMil = table.minMil;
@@ -4145,6 +4791,16 @@ function calculate() {
 
         }
 
+    } else if (solution.method === 'unreachable') {
+
+        if (warningDiv) {
+
+            const reachHint = (reachMax !== null && reachMax > 0) ? ` Max reach on this terrain: ${Math.round(reachMax)}m.` : '';
+
+            showWarning(warningDiv, `WARNING: The shell cannot reach this mark.${reachHint}`);
+
+        }
+
     } else {
 
         if (warningDiv) {
@@ -4155,6 +4811,8 @@ function calculate() {
 
     }
 
+
+    spaRenderSolution(solution, final);
 
     rollElevationToNumber(Math.round(spaHudMilFromRaw(table, final)));
 
@@ -4589,6 +5247,8 @@ function resetCalculator(buttonElement) {
 
     }
 
+    spaResetReddit();
+
 
     setTimeout(() => {
 
@@ -4619,7 +5279,7 @@ function resetCalculator(buttonElement) {
 
             updateDistanceReadout();
 
-            if (heightValueEl) heightValueEl.textContent = '0M';
+            if (heightValueEl) heightValueEl.textContent = formatHeightDiffHudValue(0);
 
             if (redValueEl) { redValueEl.textContent = '0MIL'; redValueEl.className = 'text-hud-red'; }
 
@@ -5133,6 +5793,8 @@ updateHeightDiffToggleUI();
 
 loadState();
 
+spaInitRedditPanel();
+
 
 setupElevationCounter(0);
 
@@ -5536,7 +6198,11 @@ if (heightDiffToggleCheckbox) {
 
                 this.value = '0MIL';
 
-            } else if (this.id === 'distance' || this.id === 'distanceLite' || this.id === 'heightDiff' || this.id === 'heightDiffLite') {
+            } else if (this.id === 'heightDiff' || this.id === 'heightDiffLite') {
+
+                this.value = formatHeightDiffHudValue(0);
+
+            } else if (this.id === 'distance' || this.id === 'distanceLite') {
 
                 this.value = '0M';
 
@@ -5582,9 +6248,9 @@ if (heightDiffToggleCheckbox) {
 
                         finalValue = 0;
 
-                    } else if (numValue > 2500) {
+                    } else if (numValue > 3000) {
 
-                        finalValue = 2500;
+                        finalValue = 3000;
 
                     }
 
@@ -5648,7 +6314,7 @@ if (heightDiffToggleCheckbox) {
 
                 } else {
 
-                    this.value = '0M';
+                    this.value = formatHeightDiffHudValue(0);
 
                     setHeightDiffClass(this, 0);
 
@@ -5755,7 +6421,7 @@ if (heightDiffToggleCheckbox) {
 
                     if (numValue < 0) cleaned = '0';
 
-                    else if (numValue > 2500) cleaned = '2500';
+                    else if (numValue > 3000) cleaned = '3000';
 
                 }
 
@@ -6128,12 +6794,12 @@ const calcButtonLiteEl = document.getElementById('calculateButtonLite');
 if (calcButtonLiteEl) calcButtonLiteEl.addEventListener('keydown', navigateFocus);
 
 
-const INPUT_LIMITS = { distance: [0, 2500], redNumber: [-356, 356], heightDiff: [-1000, 1000] };
+const INPUT_LIMITS = { distance: [0, 3000], redNumber: [-356, 356], heightDiff: [-1000, 1000] };
 
 function clampTypedValue(input, id) {
     const v = (id === 'heightDiff') ? parseHeightDiff(input.value) : parseFloat(input.value);
     if (!Number.isFinite(v)) return false;
-    const limits = INPUT_LIMITS[id];
+    const limits = id === 'heightDiff' ? spaHeightLimits() : INPUT_LIMITS[id];
     let r = Math.round(v);
     if (limits) {
         if (r < limits[0]) r = limits[0];
@@ -9581,13 +10247,18 @@ function initMobileCalculator() {
     if (!keypad || tabs.length === 0) return;
 
 
-    const FIELD_LABELS = { distance: 'Target Distance', redNumber: 'Terrain Elevation', heightDiff: 'Height Difference' };
+    const FIELD_LABELS = { distance: 'Target Distance', redNumber: 'Terrain Elevation', get heightDiff() { return spaHeightLabel(); } };
 
     // Help text shown by the value-box "?" button. Distance has none, so the
     // button hides for that field.
     const HELP_TEXT = {
         redNumber: 'Terrain elevation is the tilt of your tank - shown as the red MIL in-game.\n\n+ nose up\n- nose down\n\nToo much tilt (~356+) and you can\'t fire — you\'ll see the text "UNSTABLE GRADIENT" in-game. Too much sideways tilt gives you the same warning, even when the red MIL looks low.\n\nCan\'t shoot? Move to flatter ground, you goof.\n\nTip: Keep the hull level when firing. If one track is higher than the other the whole gun tilts sideways and the shell lands off to the side.',
-        heightDiff: 'The height difference is how much higher or lower the target is than your gun, in meters.\n\n+  target above you\n-  target below you\n\nOvershooting? The target is lower - go negative. Undershooting? It\'s higher - go positive.\n\nLeave it at 0 if you\'re roughly level with the target.'
+        get heightDiff() {
+            if (spaHeightIsAngle()) {
+                return 'The marked angle is the gun reading (yellow MIL) when the barrel points at your mark.\n\n+  mark above you\n-  mark below you\n\nIn this mode Target Distance is the straight-line distance to the mark. The calculator adds your terrain elevation to get the mark\'s real angle, finds where the shell\'s arc crosses the mark (point of intersection), and gives you the gun setting.\n\nTap M / MIL to go back to metres.';
+            }
+            return 'The height difference is how much higher or lower the target is than your gun, in meters.\n\n+  target above you\n-  target below you\n\nOvershooting? The target is lower - go negative. Undershooting? It\'s higher - go positive.\n\nLeave it at 0 if you\'re roughly level with the target.\n\nKnow the angle to your mark instead? Tap M / MIL to enter the marked angle.';
+        }
     };
 
     // buffer = unsigned digits being edited, neg = pending sign for the entry.
@@ -9682,6 +10353,10 @@ function initMobileCalculator() {
         });
 
         if (activeLabelEl) activeLabelEl.textContent = FIELD_LABELS[state.field] || '';
+
+        const mobUnitBtn = document.getElementById('mobHeightUnit');
+
+        if (mobUnitBtn) mobUnitBtn.classList.toggle('hidden', state.field !== 'heightDiff');
 
         if (activeInput) {
 
@@ -9953,6 +10628,8 @@ function initMobileCalculator() {
     document.addEventListener('keydown', function (e) {
 
         if (!isKeypadView()) return;
+
+        if (e.target && e.target.closest && e.target.closest('#redditPanel')) return;
 
         if (document.getElementById('mobHelpPopup')) return;
 
